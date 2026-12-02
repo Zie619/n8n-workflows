@@ -16,11 +16,19 @@ sys.path.append(str(Path(__file__).parent.parent))
 from workflow_db import WorkflowDatabase
 
 
+def resolve_db_path() -> str:
+    """Locate the SQLite database file in database/ or the repository root."""
+    for candidate in ("database/workflows.db", "workflows.db"):
+        if os.path.exists(candidate):
+            return candidate
+    return ""
+
+
 def get_current_stats():
     """Get current workflow statistics from the database."""
-    db_path = "database/workflows.db"
+    db_path = resolve_db_path()
 
-    if not os.path.exists(db_path):
+    if not db_path:
         print("Database not found. Run workflow indexing first.")
         return None
 
@@ -177,6 +185,35 @@ def update_readme_stats(stats):
         (
             r"Instant search across [\d,]+ workflows",
             f"Instant search across {stats['total_workflows']:,} workflows",
+        ),
+        # Current README badges and summary numbers
+        (
+            r"Workflows-[\d,]+\+?-blue",
+            f"Workflows-{stats['total_workflows']}-blue",
+        ),
+        (
+            r"Integrations-[\d,]+\+?-green",
+            f"Integrations-{stats['unique_integrations']}-green",
+        ),
+        (
+            r"- \*\*[\d,]+\*\* Production-Ready Workflows",
+            f"- **{stats['total_workflows']:,}** Production-Ready Workflows",
+        ),
+        (
+            r"- \*\*[\d,]+\*\* Unique Integrations",
+            f"- **{stats['unique_integrations']:,}** Unique Integrations",
+        ),
+        (
+            r"- \*\*[\d,]+\*\* Total Nodes",
+            f"- **{stats['total_nodes']:,}** Total Nodes",
+        ),
+        (
+            r"- \*\*[\d,]+\*\* Organized Categories",
+            f"- **{stats['categories_count']}** Organized Categories",
+        ),
+        (
+            r"# [\d,]+ workflow JSON files",
+            f"# {stats['total_workflows']:,} workflow JSON files",
         ),
     ]
 
