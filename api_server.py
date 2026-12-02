@@ -14,6 +14,10 @@ from typing import Optional, List, Dict, Any
 import json
 import os
 import re
+import shutil
+import socket
+import subprocess
+import threading
 import urllib.parse
 from pathlib import Path
 import uvicorn
@@ -21,6 +25,7 @@ import time
 from collections import defaultdict
 
 from workflow_db import WorkflowDatabase
+from semantic_search import SemanticSearchEngine
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -55,8 +60,11 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],  # Security fix: Restrict headers
 )
 
-# Initialize database
+# Initialize database and offline AI semantic search engine
 db = WorkflowDatabase()
+semantic_engine = SemanticSearchEngine()
+_n8n_process: Optional[subprocess.Popen] = None
+_n8n_lock = threading.Lock()
 
 
 # Security: Helper function for rate limiting
@@ -146,6 +154,12 @@ async def startup_event():
             print("⚠️  Warning: No workflows found in database. Run indexing first.")
         else:
             print(f"✅ Database connected: {stats['total']} workflows indexed")
+            if semantic_engine.is_available():
+                threading.Thread(
+                    target=semantic_engine.ensure_index,
+                    args=(db,),
+                    daemon=True,
+                ).start()
     except Exception as e:
         print(f"❌ Database connection failed: {e}")
         raise
@@ -165,6 +179,7 @@ class WorkflowSummary(BaseModel):
     tags: List[str] = []
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    ai_score: Optional[float] = None
 
     class Config:
         # Allow conversion of int to bool for active field
@@ -186,6 +201,7 @@ class SearchResponse(BaseModel):
     pages: int
     query: str
     filters: Dict[str, Any]
+    search_mode: str = "keyword"
 
 
 class StatsResponse(BaseModel):
@@ -241,6 +257,7 @@ async def search_workflows(
     trigger: str = Query("all", description="Filter by trigger type"),
     complexity: str = Query("all", description="Filter by complexity"),
     active_only: bool = Query(False, description="Show only active workflows"),
+    mode: str = Query("smart", description="Search mode: smart (AI) or keyword"),
     page: int = Query(1, ge=1, description="Page number"),
     per_page: int = Query(20, ge=1, le=100, description="Items per page"),
 ):
@@ -248,14 +265,28 @@ async def search_workflows(
     try:
         offset = (page - 1) * per_page
 
-        workflows, total = db.search_workflows(
-            query=q,
-            trigger_filter=trigger,
-            complexity_filter=complexity,
-            active_only=active_only,
-            limit=per_page,
-            offset=offset,
-        )
+        use_smart = mode == "smart" and bool(q.strip()) and semantic_engine.is_ready
+        if use_smart:
+            workflows, total = semantic_engine.search(
+                query=q,
+                db=db,
+                trigger_filter=trigger,
+                complexity_filter=complexity,
+                active_only=active_only,
+                limit=per_page,
+                offset=offset,
+            )
+            active_mode = "smart"
+        else:
+            workflows, total = db.search_workflows(
+                query=q,
+                trigger_filter=trigger,
+                complexity_filter=complexity,
+                active_only=active_only,
+                limit=per_page,
+                offset=offset,
+            )
+            active_mode = "keyword"
 
         # Convert to Pydantic models with error handling
         workflow_summaries = []
@@ -275,6 +306,7 @@ async def search_workflows(
                     "tags": workflow.get("tags", []),
                     "created_at": workflow.get("created_at"),
                     "updated_at": workflow.get("updated_at"),
+                    "ai_score": workflow.get("ai_score"),
                 }
                 workflow_summaries.append(WorkflowSummary(**clean_workflow))
             except Exception as e:
@@ -298,6 +330,7 @@ async def search_workflows(
                 "complexity": complexity,
                 "active_only": active_only,
             },
+            search_mode=active_mode,
         )
     except Exception as e:
         raise HTTPException(
@@ -722,6 +755,7 @@ async def search_workflows_by_category(
                     "tags": workflow.get("tags", []),
                     "created_at": workflow.get("created_at"),
                     "updated_at": workflow.get("updated_at"),
+                    "ai_score": workflow.get("ai_score"),
                 }
                 workflow_summaries.append(WorkflowSummary(**clean_workflow))
             except Exception as e:
@@ -745,6 +779,131 @@ async def search_workflows_by_category(
         raise HTTPException(
             status_code=500, detail=f"Error searching by category: {str(e)}"
         )
+
+
+def _is_port_open(host: str = "127.0.0.1", port: int = 5678) -> bool:
+    """Check whether a local TCP port is accepting connections."""
+    try:
+        with socket.create_connection((host, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def _find_workflow_file(filename: str) -> Optional[Path]:
+    """Safely locate a workflow JSON file inside the workflows/ directory."""
+    workflows_path = Path("workflows").resolve()
+    if not workflows_path.exists():
+        return None
+    for subdir in workflows_path.iterdir():
+        if subdir.is_dir():
+            target_file = subdir / filename
+            if target_file.exists() and target_file.is_file():
+                try:
+                    target_file.resolve().relative_to(workflows_path)
+                    return target_file
+                except ValueError:
+                    continue
+    return None
+
+
+def _n8n_command_prefix() -> Optional[List[str]]:
+    """Return the command prefix to invoke n8n locally or via npx."""
+    n8n_bin = shutil.which("n8n")
+    if n8n_bin:
+        return [n8n_bin]
+    npx_bin = shutil.which("npx")
+    if npx_bin:
+        return [npx_bin, "--yes", "n8n"]
+    return None
+
+
+@app.get("/api/ai/status")
+async def get_ai_status():
+    """Get offline CPU semantic search engine status."""
+    return semantic_engine.get_status()
+
+
+@app.get("/api/n8n/status")
+async def get_n8n_status():
+    """Check whether local n8n is running and available to launch."""
+    return {
+        "running": _is_port_open("127.0.0.1", 5678),
+        "url": "http://localhost:5678",
+        "n8n_cli": shutil.which("n8n") is not None,
+        "npx_available": shutil.which("npx") is not None,
+    }
+
+
+@app.post("/api/n8n/launch/{filename}")
+async def launch_workflow_in_n8n(filename: str, request: Request):
+    """Import a workflow JSON into local n8n and start n8n if not already running."""
+    global _n8n_process
+
+    if not validate_filename(filename):
+        raise HTTPException(status_code=400, detail="Invalid filename format")
+
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(client_ip):
+        raise HTTPException(
+            status_code=429, detail="Rate limit exceeded. Please try again later."
+        )
+
+    workflow_file = _find_workflow_file(filename)
+    if not workflow_file:
+        raise HTTPException(
+            status_code=404, detail=f"Workflow file '{filename}' not found"
+        )
+
+    cmd_prefix = _n8n_command_prefix()
+    if not cmd_prefix:
+        raise HTTPException(
+            status_code=503,
+            detail="Neither 'n8n' nor 'npx' (Node.js) was found on PATH. Install Node.js or n8n first.",
+        )
+
+    imported = False
+    try:
+        import_result = subprocess.run(
+            [*cmd_prefix, "import:workflow", f"--input={workflow_file}"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        imported = import_result.returncode == 0
+    except Exception:
+        imported = False
+
+    if _is_port_open("127.0.0.1", 5678):
+        return {
+            "status": "running",
+            "url": "http://localhost:5678",
+            "imported": imported,
+            "message": "n8n is already running"
+            + (" and workflow was imported." if imported else "."),
+        }
+
+    with _n8n_lock:
+        if _n8n_process is None or _n8n_process.poll() is not None:
+            creation_flags = (
+                subprocess.CREATE_NEW_PROCESS_GROUP
+                if os.name == "nt" and hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP")
+                else 0
+            )
+            _n8n_process = subprocess.Popen(
+                [*cmd_prefix, "start"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
+
+    return {
+        "status": "starting",
+        "url": "http://localhost:5678",
+        "imported": imported,
+        "message": "Starting local n8n server..."
+        + (" Workflow imported." if imported else ""),
+    }
 
 
 # Custom exception handler for better error responses
