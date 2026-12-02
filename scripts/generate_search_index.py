@@ -252,7 +252,7 @@ def main():
     """Main function to generate search index."""
 
     # Paths
-    db_path = "database/workflows.db"
+    db_path = "database/workflows.db" if os.path.exists("database/workflows.db") else "workflows.db"
     output_dir = "docs/api"
 
     # Check if database exists
