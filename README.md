@@ -78,6 +78,10 @@ Visit **[zie619.github.io/n8n-workflows](https://zie619.github.io/n8n-workflows)
 git clone https://github.com/Zie619/n8n-workflows.git
 cd n8n-workflows
 
+# Create and activate a virtual environment
+python -m venv venv
+source venv/bin/activate
+
 # Install dependencies
 pip install -r requirements.txt
 
