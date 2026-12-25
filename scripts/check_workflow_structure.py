@@ -1,170 +1,458 @@
 #!/usr/bin/env python3
-"""Check exported n8n workflows for problems that n8n's importer accepts silently.
+# Copied from https://github.com/lahtiharvey7/n8n-workflow-check (0.1.0, MIT).
+"""Find broken or unsafe n8n workflow exports before they are shared or merged.
 
-    python scripts/check_workflow_structure.py workflows   # every .json under a folder
-    python scripts/check_workflow_structure.py flow.json --format json
+    python scripts/check_workflow_structure.py workflows/                     check every workflow in a folder
+    python scripts/check_workflow_structure.py workflows/ --since origin/main  report only what a change broke
 
-Errors mean the workflow cannot do what it was built to do, or leaks a secret:
-  placeholder-node    a No-Op node that still carries another node's settings (its type was lost)
-  missing-target      a connection points at a node that is not in the file
-  missing-source      connections are listed for a node that is not in the file
-  missing-reference   an expression reads a node that is not in the file
-  duplicate-name      two nodes share a name (n8n wires connections by name)
-  secret              text that looks like a live credential
-
-Warnings are things to clean before sharing the file:
-  pinned-data         test data saved in the export, often real customer records
-  credential-id       credential IDs from the author's own n8n
-  resource-id         a specific Google Sheet or Airtable base
-
-Exit code: 0 clean or warnings only, 1 errors found, 2 nothing could be checked.
-Python 3.10+, no dependencies. It reads structure only; it does not run workflows.
+Exit code: 0 no errors, 1 errors found, 2 nothing could be checked.
+It reads the files only. It does not run workflows or contact n8n.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import pathlib
+import os
 import re
+import subprocess
 import sys
 from collections import Counter
+from pathlib import Path
+
+__version__ = "0.1.0"
+
+RULES = {
+    "unreadable": ("error", "the file is not valid JSON, so n8n cannot import it"),
+    "placeholder-node": ("error", "a No-Op node still carries another node's settings or AI connection"),
+    "missing-target": ("error", "a connection points at a node that is not in the workflow"),
+    "missing-source": ("error", "connections are listed for a node that is not in the workflow"),
+    "missing-reference": ("error", "an expression reads a node that is not in the workflow"),
+    "duplicate-name": ("error", "two nodes share a name, and n8n wires connections by name"),
+    "secret": ("error", "text that looks like a live credential"),
+    "type-lost": ("error", "with --since: a working node was turned into a No-Op"),
+    "connections-lost": ("error", "with --since: every connection between the remaining nodes is gone"),
+    "settings-lost": ("warning", "with --since: a node that had settings now has none"),
+    "pinned-data": ("warning", "saved test data is included, often real customer records"),
+    "credential-id": ("warning", "a credential ID from the author's own n8n"),
+    "resource-id": ("warning", "a specific Google Sheet, Doc or Airtable base"),
+}
 
 NOOP = "n8n-nodes-base.noOp"
 SECRETS = re.compile(
-    r"sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
-    r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}"
-    r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|pat[A-Za-z0-9]{14}\.[a-f0-9]{64}"
+    r"sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|\bAKIA[0-9A-Z]{16}\b"
+    r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}"
 )
-# $('Name'), $("Name"), $node["Name"], $items("Name")
-REFERENCE = re.compile(r"""\$(?:node\s*\[|items\s*\(|\()\s*(['"])((?:\\.|(?!\1).)+)\1\s*[\]),]""")
 RESOURCE = re.compile(r"\b1[A-Za-z0-9_-]{43}\b|\bapp(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{14}\b")
+# $('Name'), $node["Name"], $items("Name")
+REFERENCE = re.compile(r"""\$(node\s*\[|items\s*\(|\()\s*(['"`])((?:\\.|(?!\2).)+)\2\s*[\]),]""", re.S)
+OWN_DOLLAR = re.compile(r"(?:\b(?:const|let|var)\s+|[(,]\s*)\$\s*(?:=(?!=)|[,)])")
+CODE_FIELDS = {"jsCode", "functionCode"}
+# These fields resolve {{ }} even when the value is not marked as an expression.
+ALWAYS_RESOLVED = {"query", "sqlQuery", "html"}
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv"}
 
 
-def _strings(value):
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _strings(item)
+# --- Reading files ----------------------------------------------------------
+
+def parse(text: str):
+    """Return (workflows, problem). A file can hold one workflow or a list of them."""
+    text = text.lstrip("\ufeff \t\r\n")
+    problem = None
+    try:
+        data, end = json.JSONDecoder().raw_decode(text)
+        extra = text[end:].strip()
+        if extra:
+            problem = f"{len(extra)} extra characters after the workflow, so n8n cannot import it"
+    except RecursionError:
+        data, problem = None, "nested too deeply to read"
+    except ValueError as err:
+        data, problem = None, f"not valid JSON ({err})"
+    found = []
+    for item in data if isinstance(data, list) else [data]:
+        if isinstance(item, dict) and isinstance(item.get("workflow"), dict):
+            item = item["workflow"]
+        if isinstance(item, dict) and isinstance(item.get("nodes"), list) and "connections" in item:
+            found.append(item)
+    # Other JSON in the repository is none of our business, even when it is broken.
+    if not found and not ('"nodes"' in text and '"connections"' in text):
+        problem = None
+    return found, problem
 
 
-def targets(outputs):
-    """Yield the node name each connection of one source node points at."""
-    if not isinstance(outputs, dict):
-        return
-    for branches in outputs.values():
-        for branch in branches or []:
-            for link in branch or []:
-                if isinstance(link, dict):
-                    yield link.get("node")
+def as_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
-def is_workflow(data) -> bool:
-    return isinstance(data, dict) and isinstance(data.get("nodes"), list) and "connections" in data
+def nodes_of(workflow: dict) -> list[dict]:
+    return [n for n in workflow["nodes"] if isinstance(n, dict)]
+
+
+def name_of(node: dict) -> str:
+    return str(node.get("name"))
+
+
+def links_of(workflow: dict):
+    """Yield (source, target) names for every connection."""
+    for source, outputs in as_dict(workflow.get("connections")).items():
+        for branches in as_dict(outputs).values():
+            for branch in branches if isinstance(branches, list) else []:
+                for link in branch if isinstance(branch, list) else []:
+                    if isinstance(link, dict):
+                        yield source, str(link.get("node"))
+
+
+def strings(value, field=""):
+    """Yield (field name, text) for every string inside a node's settings."""
+    stack = [(field, value)]
+    while stack:
+        field, value = stack.pop()
+        if isinstance(value, str):
+            yield field, value
+        elif isinstance(value, dict):
+            stack.extend((str(k), v) for k, v in value.items())
+        elif isinstance(value, list):
+            stack.extend((field, v) for v in value)
+
+
+# --- Node references --------------------------------------------------------
+
+def live_references(code: str) -> set[str]:
+    """Node names that JavaScript reads, ignoring comments, quoted text and a redefined $ (jQuery, cheerio)."""
+    names, i, previous = set(), 0, ""
+    own_dollar = bool(OWN_DOLLAR.search(code))
+    depth: list[int] = []  # open braces inside each ${ } of a template literal
+    in_template = False
+    while i < len(code):
+        char = code[i]
+        if in_template:
+            if char == "\\":
+                i += 2
+            elif char == "`":
+                in_template, previous, i = False, "`", i + 1
+            elif code.startswith("${", i):
+                in_template, i = False, i + 2
+                depth.append(0)
+            else:
+                i += 1
+            continue
+        if code.startswith("//", i):
+            end = code.find("\n", i)
+            i = len(code) if end < 0 else end
+            continue
+        if code.startswith("/*", i):
+            end = code.find("*/", i + 2)
+            i = len(code) if end < 0 else end + 2
+            continue
+        if char == "/" and (not previous or previous in "(,=:[!&|?{};+*%~^<>"):
+            literal = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/").match(code, i)
+            if literal:
+                i, previous = literal.end(), "/"
+                continue
+        if char == "$":
+            match = REFERENCE.match(code, i)
+            if match:
+                if not (own_dollar and match.group(1) == "("):
+                    names.add(re.sub(r"\\(.)", r"\1", match.group(3)))
+                i, previous = match.end(), ")"
+                continue
+        if char in "'\"":
+            i += 1
+            while i < len(code) and code[i] != char:
+                i += 2 if code[i] == "\\" else 1
+            i, previous = i + 1, char
+            continue
+        if char == "`":
+            in_template, i = True, i + 1
+            continue
+        if depth and char == "{":
+            depth[-1] += 1
+        elif depth and char == "}":
+            if depth[-1] == 0:
+                depth.pop()
+                in_template, i = True, i + 1
+                continue
+            depth[-1] -= 1
+        if not char.isspace():
+            previous = char
+        i += 1
+    return names
+
+
+def templates(text: str):
+    """Yield the inside of each {{ }}. Plain searches keep this fast on hostile input."""
+    end = 0
+    while (start := text.find("{{", end)) >= 0 and (end := text.find("}}", start + 2)) >= 0:
+        while text.startswith("}", end + 2):  # {{ {a: 1} }}} closes at the last pair
+            end += 1
+        yield text[start + 2:end]
+        end += 2
+
+
+def references(params) -> set[str]:
+    names: set[str] = set()
+    for field, text in strings(params):
+        if "$" not in text:
+            continue
+        if field in CODE_FIELDS:
+            names |= live_references(text)
+        elif text.startswith("=") or field in ALWAYS_RESOLVED:
+            for expression in templates(text):
+                names |= live_references(expression)
+    return names
+
+
+# --- Checks -----------------------------------------------------------------
+
+def finding(rule, node, message, level=None) -> dict:
+    return {"level": level or RULES[rule][0], "rule": rule, "node": node, "message": message}
+
+
+def looks_live(match: str) -> bool:
+    """Skip obvious stand-ins such as sk-xxxxxxxxxxxxxxxxxxxxxxxx."""
+    return len(set(match)) >= 10 and not re.search(r"(?i)your|example|x{6}|placeholder", match)
 
 
 def check(workflow: dict) -> list[dict]:
-    """Return findings as {level, rule, node, message}."""
-    found: list[dict] = []
+    """Return the problems in one workflow as {level, rule, node, message}."""
+    found = []
+    nodes = nodes_of(workflow)
+    connections = as_dict(workflow.get("connections"))
+    counts = Counter(name_of(n) for n in nodes)
+    ai_sources = {s for s, out in connections.items() if any(str(k).startswith("ai_") for k in as_dict(out))}
 
-    def add(level, rule, node, message):
-        found.append({"level": level, "rule": rule, "node": node, "message": message})
-
-    nodes = [n for n in workflow["nodes"] if isinstance(n, dict)]
-    names = {n.get("name") for n in nodes}
-
-    for name, count in Counter(n.get("name") for n in nodes).items():
+    for name, count in counts.items():
         if count > 1:
-            add("error", "duplicate-name", name, f"{count} nodes share this name")
+            found.append(finding("duplicate-name", name, f"{count} nodes share this name"))
 
-    # Only AI nodes have ai_* connections, so a No-Op that has one lost its type even if its settings are empty.
-    ai_sources = {source for source, outputs in (workflow.get("connections") or {}).items()
-                  if isinstance(outputs, dict) and any(kind.startswith("ai_") for kind in outputs)}
     for node in nodes:
-        name, params = node.get("name"), node.get("parameters") or {}
-        if node.get("type") == NOOP and params:
-            add("error", "placeholder-node", name,
-                f"No-Op node still has settings ({', '.join(list(params)[:3])}): its real type was lost")
-        elif node.get("type") == NOOP and name in ai_sources:
-            add("error", "placeholder-node", name, "No-Op node has an AI connection: its real type was lost")
-        is_note = str(node.get("type")).endswith("stickyNote")
-        for text in () if is_note else _strings(params):
-            for match in REFERENCE.finditer(text):
-                ref = re.sub(r"\\(.)", r"\1", match.group(2))
-                if ref not in names:
-                    add("error", "missing-reference", name, f"expression reads '{ref}', which is not in the file")
-        for text in _strings([params, node.get("notes")]):
-            if SECRETS.search(text):
-                add("error", "secret", name, "contains what looks like a live credential")
-            if RESOURCE.search(text):
-                add("warning", "resource-id", name, "points at a specific sheet or base")
-        for kind, cred in (node.get("credentials") or {}).items():
-            if isinstance(cred, dict) and cred.get("id"):
-                add("warning", "credential-id", name, f"carries the exporter's {kind} credential ID")
+        name, kind, params = name_of(node), str(node.get("type")), node.get("parameters")
+        if kind == NOOP and params:
+            fields = ", ".join(sorted(params)[:3]) if isinstance(params, dict) else "values"
+            found.append(finding("placeholder-node", name, f"No-Op node still has settings ({fields}): its real type was lost"))
+        elif kind == NOOP and name in ai_sources:
+            found.append(finding("placeholder-node", name, "No-Op node has an AI connection: its real type was lost"))
 
-    for source, outputs in (workflow.get("connections") or {}).items():
-        if source not in names:
-            add("error", "missing-source", source, "has connections but is not in the file")
-        for target, count in Counter(t for t in targets(outputs) if t not in names).items():
-            add("error", "missing-target", source, f"connects to '{target}', which is not in the file")
+        if not kind.endswith("stickyNote"):
+            code = " ".join(t for f, t in strings(params) if f in CODE_FIELDS)
+            # A disabled node or a try block can survive a missing node.
+            tolerant = bool(node.get("disabled")) or bool(re.search(r"\btry\s*\{", code))
+            for ref in sorted(references(params) - set(counts)):
+                found.append(finding("missing-reference", name, f"reads '{ref}', which is not in the workflow",
+                                     "warning" if tolerant else None))
+
+        for _, text in strings([params, node.get("notes")]):
+            if any(looks_live(m.group()) for m in SECRETS.finditer(text)):
+                found.append(finding("secret", name, "contains what looks like a live credential"))
+            if RESOURCE.search(text):
+                found.append(finding("resource-id", name, "points at a specific sheet, document or base"))
+        for service, credential in as_dict(node.get("credentials")).items():
+            if as_dict(credential).get("id"):
+                found.append(finding("credential-id", name, f"carries the exporter's {service} credential ID"))
+
+    for source in connections:
+        if source not in counts:
+            found.append(finding("missing-source", source, "has connections but is not in the workflow"))
+    for source, target in links_of(workflow):
+        if target not in counts:
+            found.append(finding("missing-target", source, f"connects to '{target}', which is not in the workflow"))
 
     if workflow.get("pinData"):
-        add("warning", "pinned-data", None, "saved test data is included")
-
-    unique = {(f["rule"], f["node"], f["message"]): f for f in found}
-    return list(unique.values())
+        found.append(finding("pinned-data", None, "saved test data is included"))
+    return list({(f["rule"], f["node"], f["message"]): f for f in found}.values())
 
 
-def collect(paths: list[pathlib.Path]) -> list[pathlib.Path]:
-    files: list[pathlib.Path] = []
+def compare(before: dict, after: dict) -> list[dict]:
+    """Return what a change lost, even when the new file looks valid on its own."""
+    found = []
+    old_nodes, new_nodes = nodes_of(before), nodes_of(after)
+    by_id = {str(n["id"]): n for n in new_nodes if n.get("id")}
+    by_name = {name_of(n): n for n in new_nodes}
+    renamed = {}
+    for old in old_nodes:
+        new = by_name.get(name_of(old)) or by_id.get(str(old.get("id")))
+        if not new:
+            continue
+        renamed[name_of(old)] = name_of(new)
+        old_type, new_type = str(old.get("type")), str(new.get("type"))
+        if old_type != NOOP and new_type == NOOP:
+            found.append(finding("type-lost", name_of(new), f"was {old_type}, now a No-Op that does nothing"))
+        elif old.get("parameters") and not new.get("parameters") and old_type == new_type:
+            found.append(finding("settings-lost", name_of(new), "had settings before this change and now has none"))
+
+    surviving = {(renamed[s], renamed[t]) for s, t in links_of(before) if s in renamed and t in renamed}
+    names = set(by_name)
+    kept = {(s, t) for s, t in links_of(after) if s in names and t in names}
+    if len(surviving) >= 2 and not kept:
+        found.append(finding("connections-lost", None, f"all {len(surviving)} connections between the remaining nodes are gone"))
+    return found
+
+
+# --- Git --------------------------------------------------------------------
+
+def git(folder: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(folder), "-c", "core.quotePath=false", *args],
+                          capture_output=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        raise RuntimeError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "git failed")
+    return done.stdout
+
+
+class History:
+    """The state of the files at an earlier commit."""
+
+    def __init__(self, ref: str, folder: Path):
+        if ref.startswith("-"):
+            raise RuntimeError(f"not a commit: {ref}")
+        self.root = Path(git(folder, "rev-parse", "--show-toplevel").strip()).resolve()
+        commit = git(self.root, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+        try:  # Compare with where this branch started, not with work merged since.
+            commit = git(self.root, "merge-base", commit, "HEAD").strip()
+        except RuntimeError:  # A shallow clone has no common history; the commit itself is close enough.
+            pass
+        self.commit, self.old_path = commit, {}
+        fields = git(self.root, "diff", "--name-status", "-z", "-M", commit, "--").split("\0")
+        while len(fields) > 1:
+            status = fields.pop(0)
+            old = fields.pop(0)
+            new = fields.pop(0) if status[:1] in "RC" else old
+            self.old_path[new] = None if status[:1] == "A" else old
+        for new in git(self.root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+            if new:
+                self.old_path[new] = None
+
+    def changed(self, path: Path) -> bool:
+        return self.key(path) in self.old_path
+
+    def key(self, path: Path) -> str:
+        return path.resolve().relative_to(self.root).as_posix()
+
+    def text(self, path: Path) -> str | None:
+        old = self.old_path[self.key(path)]
+        return git(self.root, "show", f"{self.commit}:{old}") if old else None
+
+
+# --- Command line -----------------------------------------------------------
+
+def collect(paths: list[Path]) -> list[Path]:
+    files: dict[Path, None] = {}
     for path in paths:
-        files += sorted(path.rglob("*.json")) if path.is_dir() else [path]
-    return files
+        if path.is_dir():
+            for folder, dirs, names in os.walk(path):
+                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+                files.update((Path(folder, n), None) for n in sorted(names) if n.lower().endswith(".json"))
+        else:
+            files[path] = None
+    return list(files)
+
+
+def examine(path: Path, history: History | None) -> list[dict] | None:
+    """Return a file's problems, or None if it holds no workflow."""
+    workflows, problem = parse(path.read_text(encoding="utf-8", errors="replace"))
+    if not workflows and not problem:
+        return None
+    found = [finding("unreadable", None, problem)] if problem else []
+    for workflow in workflows:
+        found += check(workflow)
+    if history is None:
+        return found
+
+    old_text = history.text(path)
+    old, old_problem = parse(old_text) if old_text is not None else ([], None)
+    known = {(f["rule"], f["node"], f["message"]) for w in old for f in check(w)}
+    if old_problem:
+        known |= {(f["rule"], f["node"], f["message"]) for f in found if f["rule"] == "unreadable"}
+    found = [f for f in found if (f["rule"], f["node"], f["message"]) not in known]
+    if len(old) == len(workflows):
+        for before, after in zip(old, workflows):
+            lost = compare(before, after)
+            types = {f["node"] for f in lost if f["rule"] == "type-lost"}  # Say it once.
+            found = [f for f in found if not (f["rule"] == "placeholder-node" and f["node"] in types)] + lost
+    return found
+
+
+def clean(text) -> str:
+    """Keep control characters in a node name from reaching the terminal."""
+    return "".join(c if c.isprintable() else " " for c in str(text))
+
+
+def escape(text, prop=False) -> str:
+    text = str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if prop else text
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("paths", nargs="+", type=pathlib.Path)
-    parser.add_argument("--format", choices=("text", "json"), default="text")
+    rules = "\n".join(f"  {rule:<18} {level:<8} {text}" for rule, (level, text) in RULES.items())
+    parser = argparse.ArgumentParser(prog="check_workflow_structure.py", description=__doc__, epilog=f"rules:\n{rules}",
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("paths", nargs="+", type=Path, help="workflow files or folders")
+    parser.add_argument("--since", metavar="COMMIT", help="report only problems introduced after this commit or branch")
+    parser.add_argument("--ignore", metavar="RULE", action="append", default=[], choices=sorted(RULES), help="skip a rule (repeatable)")
+    parser.add_argument("--strict", action="store_true", help="treat warnings as errors")
     parser.add_argument("--summary", action="store_true", help="print totals only")
+    parser.add_argument("--allow-empty", action="store_true", help="succeed when there is no workflow to check")
+    parser.add_argument("--format", choices=("text", "json", "github"), default="text", help="github prints annotations for GitHub Actions")
+    parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+    def stop(message: str) -> int:
+        print(f"n8n-workflow-check: {message}", file=sys.stderr)
+        return 2
+
+    missing = [str(p) for p in args.paths if not p.exists()]
+    if missing:
+        return stop(f"no such file or folder: {', '.join(missing)}")
+    files, history = collect(args.paths), None
+    if args.since:
+        first = args.paths[0]
+        try:
+            history = History(args.since, first if first.is_dir() else first.resolve().parent)
+            files = [f for f in files if history.changed(f)]
+        except (RuntimeError, ValueError, OSError) as err:
+            return stop(f"--since {args.since}: {err}")
 
     report, totals, checked, broken = {}, Counter(), 0, 0
-    for path in collect(args.paths):
+    for path in files:
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as err:
-            findings = [{"level": "error", "rule": "unreadable", "node": None, "message": str(err)[:120]}]
-        else:
-            if not is_workflow(data):
-                continue
-            findings = check(data)
+            found = examine(path, history)
+        except OSError as err:
+            found = [finding("unreadable", None, err.strerror or "could not be read")]
+        if found is None:
+            continue
+        found = [f for f in found if f["rule"] not in args.ignore]
+        if args.strict:
+            found = [{**f, "level": "error"} for f in found]
         checked += 1
-        broken += any(f["level"] == "error" for f in findings)
-        totals.update({f["rule"] for f in findings})
-        if findings:
-            report[str(path)] = findings
+        broken += any(f["level"] == "error" for f in found)
+        totals.update({f["rule"] for f in found})
+        if found:
+            report[path.as_posix()] = sorted(found, key=lambda f: f["level"])
 
-    if not checked:
-        print("No n8n workflows found.", file=sys.stderr)
-        return 2
+    if not checked and not args.since and not args.allow_empty:
+        return stop("no n8n workflows found")
     if args.format == "json":
-        print(json.dumps({"checked": checked, "with_errors": broken,
-                          "files_per_rule": dict(totals), "findings": {} if args.summary else report}, indent=2))
-    else:
-        if not args.summary:
-            for path, findings in report.items():
-                print(path)
-                for f in findings:
-                    where = f" [{f['node']}]" if f["node"] else ""
-                    print(f"  {f['level']:<7} {f['rule']}{where}: {f['message']}")
-        print(f"\n{checked} checked, {broken} with errors")
-        for rule, count in totals.most_common():
-            print(f"  {rule}: {count} file{'s' if count != 1 else ''}")
+        print(json.dumps({"checked": checked, "with_errors": broken, "files_per_rule": dict(totals),
+                          "findings": {} if args.summary else report}, indent=2))
+        return 1 if broken else 0
+
+    for path, found in {} if args.summary else report.items():
+        if args.format == "github":
+            for f in found:
+                where = f"{f['node']}: " if f["node"] else ""
+                print(f"::{f['level']} file={escape(path, True)},title={escape('n8n ' + f['rule'], True)}::{escape(clean(where + f['message']))}")
+        else:
+            print(clean(path))
+            for f in found:
+                where = f" [{clean(f['node'])}]" if f["node"] else ""
+                print(f"  {f['level']:<7} {f['rule']}{where}: {clean(f['message'])}")
+    noun = "changed workflow file" if args.since else "workflow file"
+    print(f"\n{checked} {noun}{'' if checked == 1 else 's'} checked, {broken} with errors")
+    for rule, count in totals.most_common():
+        print(f"  {rule}: {count} file{'' if count == 1 else 's'}")
     return 1 if broken else 0
 
 
