@@ -30,8 +30,7 @@
         -160
       ],
       "parameters": {},
-      "typeVersion": 1,
-      "notes": "This manualTrigger node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "39c46540-7dee-4237-921e-3b6bd9821302",
@@ -42,7 +41,7 @@
         0
       ],
       "parameters": {
-        "url": "{{ $env.API_BASE_URL }}",
+        "url": "https://api.piapi.ai/api/v1/task",
         "method": "POST",
         "options": {},
         "jsonBody": "={\n    \"model\": \"kling\",\n    \"task_type\": \"video_generation\",\n    \"input\": {\n        \"version\": \"1.6\",\n        \"mode\": \"pro\",\n        \"image_url\": \"{{ $('Get Image URL of Front Image').item.json.image_url }}\",\n        \"image_tail_url\": \"{{ $json.image_url }}\",\n        \"duration\":5,\n        \"prompt\": \"The character rotates smoothly, stay original facial expression. Apply anticlockwise rotation\"\n    }\n} ",
@@ -58,8 +57,7 @@
           ]
         }
       },
-      "typeVersion": 4.2,
-      "notes": "This httpRequest node performs automated tasks as part of the workflow."
+      "typeVersion": 4.2
     },
     {
       "id": "cfc726ee-e6f2-4016-a4fe-7123a4520fda",
@@ -70,7 +68,7 @@
         0
       ],
       "parameters": {
-        "url": "{{ $env.BASE_URL }}",
+        "url": "=https://api.piapi.ai/api/v1/task/{{ $json.data.task_id }}",
         "options": {},
         "sendHeaders": true,
         "headerParameters": {
@@ -82,8 +80,7 @@
           ]
         }
       },
-      "typeVersion": 4.2,
-      "notes": "This httpRequest node performs automated tasks as part of the workflow."
+      "typeVersion": 4.2
     },
     {
       "id": "90d1cc4f-3d74-4a2a-9b02-3255ec9fc553",
@@ -127,8 +124,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "6931c1b2-c4f4-47d6-9ff4-e6019e465c3e",
@@ -141,8 +137,7 @@
       "parameters": {
         "jsCode": "// Process the entire response\nreturn {\n  video_url: $input.all()[0].json.data.output.video_url,\n  watermark_free_url: $input.all()[0].json.data.output.works[0].video.resource_without_watermark\n};"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "adae02a4-dedc-4415-9409-88193090e2dc",
@@ -153,14 +148,14 @@
         20
       ],
       "parameters": {
-        "url": "{{ $env.API_BASE_URL }}",
+        "url": "https://api.piapi.ai/v1/chat/completions",
         "method": "POST",
         "options": {},
         "jsonBody": "={\n    \"model\": \"gpt-4o-image-preview\",\n    \"messages\": [\n        {\n            \"role\": \"user\",\n            \"content\": [\n                {\n                    \"type\": \"image_url\",\n                    \"image_url\": {\n                        \"url\": \"{{ $json.image_url }}\"\n                    }\n                },\n                {\n                    \"type\": \"text\",\n                    \"text\": \"Capture front view of the image, then split them into two separate images for me.\"\n                }\n            ]\n        }\n    ],\n    \"stream\": true\n}",
         "sendBody": true,
         "sendHeaders": true,
         "specifyBody": "json",
-        "authentication": "{{ $credentials.genericCredentialType }}",
+        "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "headerParameters": {
           "parameters": [
@@ -177,8 +172,7 @@
           "name": "Header Auth account 2"
         }
       },
-      "typeVersion": 4.2,
-      "notes": "This httpRequest node performs automated tasks as part of the workflow."
+      "typeVersion": 4.2
     },
     {
       "id": "63320b08-62bc-4faf-a3ff-4069785c41f5",
@@ -189,7 +183,7 @@
         320
       ],
       "parameters": {
-        "url": "{{ $env.API_BASE_URL }}",
+        "url": "https://api.piapi.ai/v1/chat/completions",
         "method": "POST",
         "options": {},
         "jsonBody": "={\n    \"model\": \"gpt-4o-image-preview\",\n    \"messages\": [\n        {\n            \"role\": \"user\",\n            \"content\": [\n                {\n                    \"type\": \"image_url\",\n                    \"image_url\": {\n                        \"url\": \"{{ $('Basic Params').item.json.image_url }}\"\n                    }\n                },\n                {\n                    \"type\": \"text\",\n                    \"text\": \"Generate side view of the image\"\n                }\n            ]\n        }\n    ],\n    \"stream\": true\n}",
@@ -205,8 +199,7 @@
           ]
         }
       },
-      "typeVersion": 4.2,
-      "notes": "This httpRequest node performs automated tasks as part of the workflow."
+      "typeVersion": 4.2
     },
     {
       "id": "8fd1fb74-a149-4af6-9da5-e0dc3daa91c9",
@@ -219,8 +212,7 @@
       "parameters": {
         "jsCode": "const chunks = $input.first().json.data.split('\\n\\n');\n\nlet imageUrl = null;\n\nfor (let i = chunks.length - 1; i >= 0; i--) {\n    const chunk = chunks[i];\n    \n    if (!chunk.startsWith('data: ')) continue;\n    \n    try {\n        const jsonStr = chunk.substring(6); \n        if (jsonStr.trim() === '[DONE]') continue;\n        \n        const data = JSON.parse(jsonStr);\n        \n\n        if (data.choices && data.choices[0].delta.content) {\n            const content = data.choices[0].delta.content;\n            const urlMatch = content.match(/!\\[.*?\\]\\((https?:\\/\\/[^\\s]+)\\)/);\n            \n            if (urlMatch && urlMatch[1]) {\n                imageUrl = urlMatch[1];\n                break;\n            }\n        }\n    } catch (e) {\n        continue;\n    }\n}\n\nreturn {\n    image_url: imageUrl,\n    finish_reason: imageUrl ? \"success\" : \"not_found\"\n};"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "b5b41a20-aba1-4fbb-aaf9-47d18a38a727",
@@ -233,8 +225,7 @@
       "parameters": {
         "jsCode": "const chunks = $input.first().json.data.split('\\n\\n');\n\nlet imageUrl = null;\n\n// 反向遍历 chunks (从最新数据开始检查)\nfor (let i = chunks.length - 1; i >= 0; i--) {\n    const chunk = chunks[i];\n    \n    if (!chunk.startsWith('data: ')) continue;\n    \n    try {\n        const jsonStr = chunk.substring(6); // 去掉 \"data: \" 前缀\n        if (jsonStr.trim() === '[DONE]') continue;\n        \n        const data = JSON.parse(jsonStr);\n        \n        // 检查是否包含图片标记（Markdown 图片语法）\n        if (data.choices && data.choices[0].delta.content) {\n            const content = data.choices[0].delta.content;\n            const urlMatch = content.match(/!\\[.*?\\]\\((https?:\\/\\/[^\\s]+)\\)/);\n            \n            if (urlMatch && urlMatch[1]) {\n                imageUrl = urlMatch[1];\n                break;\n            }\n        }\n    } catch (e) {\n        continue;\n    }\n}\n\nreturn {\n    image_url: imageUrl,\n    finish_reason: imageUrl ? \"success\" : \"not_found\"\n};"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "6428385c-19ac-478c-af87-904de1e35b61",
@@ -268,8 +259,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "395dbc5c-89e7-4eb7-a726-617250ebd02f",
@@ -303,8 +293,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "7287b4a9-8309-4984-8328-ecc569d4aa00",
@@ -318,8 +307,7 @@
       "parameters": {
         "amount": 20
       },
-      "typeVersion": 1.1,
-      "notes": "This wait node performs automated tasks as part of the workflow."
+      "typeVersion": 1.1
     },
     {
       "id": "9ed98c97-6a73-4f74-9cbd-5e19179aba9d",
@@ -334,295 +322,168 @@
         "options": {},
         "jsonOutput": "{\n  \"x-api-key\":\"\",\n  \"image_url\": \"\"\n}\n"
       },
-      "typeVersion": 3.4,
-      "notes": "This set node performs automated tasks as part of the workflow."
+      "typeVersion": 3.4
     }
   ],
   "active": false,
   "pinData": {},
   "settings": {
-    "executionOrder": "v1",
-    "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner",
-    "errorWorkflow": null,
-    "timezone": "UTC",
-    "executionTimeout": 3600,
-    "maxExecutions": 1000,
-    "retryOnFail": true,
-    "retryCount": 3,
-    "retryDelay": 1000
+    "executionOrder": "v1"
   },
   "versionId": "71081f7e-7805-497b-9167-eba0b3a7c0e4",
   "connections": {
-    "39c46540-7dee-4237-921e-3b6bd9821302": {
+    "Basic Params": {
       "main": [
         [
           {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-c13e3c7b",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-1e9e60ed",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-e8cfc2ba",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-64728cdd",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-1d2c9628",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-5c1e04fe",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-b2dd7a3e",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-39c46540-7dee-4237-921e-3b6bd9821302-8182ae5e",
+            "node": "GPT-4o Generator: Front View",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "cfc726ee-e6f2-4016-a4fe-7123a4520fda": {
+    "Get Kling Video": {
       "main": [
         [
           {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-8b660bd6",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-986fa11f",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-dd704504",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-bfd4e276",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-18a72f69",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-f120a398",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-f6d81867",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-cfc726ee-e6f2-4016-a4fe-7123a4520fda-3539edc6",
+            "node": "Verify Task Status",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "adae02a4-dedc-4415-9409-88193090e2dc": {
+    "Verify Task Status": {
       "main": [
         [
           {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc",
+            "node": "Get Final Video",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-77010647",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-6a31d849",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-1009b26d",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-6a597d02",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-68aa3438",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-a837e9e5",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-135fd959",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-adae02a4-dedc-4415-9409-88193090e2dc-2a9f0a34",
+            "node": "Wait for Video Generation",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "63320b08-62bc-4faf-a3ff-4069785c41f5": {
+    "Generate Kling Video": {
       "main": [
         [
           {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5",
+            "node": "Get Kling Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Video Generation": {
+      "main": [
+        [
+          {
+            "node": "Get Kling Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-4o Generator: Side View": {
+      "main": [
+        [
+          {
+            "node": "Get Image URL of Side Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Image URL of Side Image": {
+      "main": [
+        [
+          {
+            "node": "Verify Generation Status of Side View",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-4o Generator: Front View": {
+      "main": [
+        [
+          {
+            "node": "Get Image URL of Front Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Image URL of Front Image": {
+      "main": [
+        [
+          {
+            "node": "Verify Generation Status of Front View",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Test workflow’": {
+      "main": [
+        [
+          {
+            "node": "Basic Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Generation Status of Side View": {
+      "main": [
+        [
+          {
+            "node": "GPT-4o Generator: Side View",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-db92fa3d",
+            "node": "Generate Kling Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Generation Status of Front View": {
+      "main": [
+        [
+          {
+            "node": "GPT-4o Generator: Front View",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-80b0bcec",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-29887015",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-ae6db3a2",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-f91ecd6b",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-f7fd6f5e",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-3d50571b",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-63320b08-62bc-4faf-a3ff-4069785c41f5-2128abdb",
+            "node": "GPT-4o Generator: Side View",
             "type": "main",
             "index": 0
           }
         ]
       ]
     }
-  },
-  "description": "Automated workflow: (Not published) Three-View Orthographic Projection to Dynamic Video Conversion. This workflow processes data and performs automated tasks.",
-  "notes": "Excellent quality workflow: (Not published) Three-View Orthographic Projection to Dynamic Video Conversion. This workflow has been optimized for production use with comprehensive error handling, security, and documentation."
+  }
 }

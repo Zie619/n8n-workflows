@@ -32,8 +32,7 @@
       "parameters": {
         "options": {}
       },
-      "typeVersion": 3,
-      "notes": "This splitInBatches node performs automated tasks as part of the workflow."
+      "typeVersion": 3
     },
     {
       "id": "28964bd5-dc53-4dfa-bbb1-4eb80b952063",
@@ -44,7 +43,7 @@
         320
       ],
       "parameters": {
-        "url": "{{ $env.API_BASE_URL }}",
+        "url": "https://www.googleapis.com/youtube/v3/videos?",
         "options": {},
         "sendQuery": true,
         "queryParameters": {
@@ -64,8 +63,7 @@
           ]
         }
       },
-      "typeVersion": 4.2,
-      "notes": "This httpRequest node performs automated tasks as part of the workflow."
+      "typeVersion": 4.2
     },
     {
       "id": "5e8b9441-4b91-4460-a9ac-4a0a02aa57ad",
@@ -77,8 +75,7 @@
         220
       ],
       "parameters": {},
-      "typeVersion": 1,
-      "notes": "This manualTrigger node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "793ef651-ea56-41bc-a0a9-feeaddf999c0",
@@ -89,8 +86,7 @@
         -180
       ],
       "parameters": {},
-      "typeVersion": 1,
-      "notes": "This executeWorkflowTrigger node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "64e331ff-2cda-4ba0-94f9-03fa6c3d6590",
@@ -111,8 +107,7 @@
           "name": "Postgres account"
         }
       },
-      "typeVersion": 2.5,
-      "notes": "This postgres node performs automated tasks as part of the workflow."
+      "typeVersion": 2.5
     },
     {
       "id": "fb0a8208-c920-4344-8816-ef6509f07abc",
@@ -143,8 +138,7 @@
         }
       },
       "typeVersion": 1,
-      "alwaysOutputData": true,
-      "notes": "This youTube node performs automated tasks as part of the workflow."
+      "alwaysOutputData": true
     },
     {
       "id": "ea358d3c-9a83-49c9-a02e-745cf5b29097",
@@ -179,8 +173,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "142e5c5e-f488-4667-a759-ef4494f2a194",
@@ -201,8 +194,7 @@
           "name": "Postgres account"
         }
       },
-      "typeVersion": 2.5,
-      "notes": "This postgres node performs automated tasks as part of the workflow."
+      "typeVersion": 2.5
     },
     {
       "id": "a542b55e-bab4-476d-8333-692f5b3a5dcb",
@@ -225,8 +217,7 @@
           "name": "Postgres account"
         }
       },
-      "typeVersion": 2.5,
-      "notes": "This postgres node performs automated tasks as part of the workflow."
+      "typeVersion": 2.5
     },
     {
       "id": "6680728a-805e-4a45-8720-56726ad9e582",
@@ -247,8 +238,7 @@
           "name": "Postgres account"
         }
       },
-      "typeVersion": 2.5,
-      "notes": "This postgres node performs automated tasks as part of the workflow."
+      "typeVersion": 2.5
     },
     {
       "id": "4e345df5-bdd6-4a93-9096-367bd911dbd4",
@@ -262,8 +252,7 @@
         "jsCode": "const input = $input.all();\n\nconst iso8601ToSeconds = iso8601 => {\n  const match = iso8601 ? iso8601.match(/PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?/) : null;\n  if (!match) {\n    console.warn(`Invalid ISO8601 duration: ${iso8601}`);\n    return 0; \n  }\n  const hours = parseInt(match[1] || 0, 10);\n  const minutes = parseInt(match[2] || 0, 10);\n  const seconds = parseInt(match[3] || 0, 10);\n  return hours * 3600 + minutes * 60 + seconds;\n};\n\nconst filteredResponses = input.filter(response => {\n  if (response.json && response.json.items) {\n    const validItems = response.json.items.filter(item => {\n      const duration = item.contentDetails?.duration;\n      if (!duration) {\n        console.warn(`Missing duration for item: ${JSON.stringify(item)}`);\n        return false; \n      }\n      const durationInSeconds = iso8601ToSeconds(duration);\n\n      return durationInSeconds > 210;\n    });\n\n    response.json.items = validItems;\n\n    return validItems.length > 0; \n  }\n\n  return false;\n});\n\nreturn filteredResponses;\n"
       },
       "typeVersion": 2,
-      "alwaysOutputData": true,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "alwaysOutputData": true
     },
     {
       "id": "aadac7e3-8114-4c43-b0bf-d1a7de7c3e0c",
@@ -276,8 +265,7 @@
       "parameters": {
         "jsCode": "const input = $input.all();\n\nlet tableName = \"video_statistics\"; \n\nconst rows = input;\n\nconst formattedRows = rows.map(elements => {\n  const row = elements.json;\n  const formattedRow = {\n    id: row.id,\n    view_count: parseInt(row.viewCount, 10) || 0, \n    like_count: parseInt(row.likeCount, 10) || 0,\n    comment_count: parseInt(row.commentCount, 10) || 0,\n    publish_time: row.publishTime ? new Date(row.publishTime).toISOString() : null,\n    channel_id: $('Loop Over Items').first().json.id || \"unknown\"\n  };\n  return formattedRow;\n});\n\nconst columns = [\"id\", \"view_count\", \"like_count\", \"comment_count\", \"publish_time\", \"channel_id\"];\n\nconst valuePlaceholders = formattedRows.map((_, rowIndex) =>\n  `(${columns.map((_, colIndex) => `$${rowIndex * columns.length + colIndex + 1}`).join(\", \")})`\n).join(\", \");\n\nconst insertQuery = `INSERT INTO ${tableName} (${columns.map(col => `\\\"${col}\\\"`).join(\", \")}) VALUES ${valuePlaceholders};`;\n\nconst parameters = formattedRows.flatMap(row => \n  columns.map(col => row[col])\n);\n\nreturn [\n  {\n    query: insertQuery,\n    parameters: parameters\n  }\n];\n"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "46376f7c-1ce1-4f8a-8392-7281aacfd1c5",
@@ -290,8 +278,7 @@
       "parameters": {
         "jsCode": "const input = $input.all(); \n\nconst filteredInput = input.filter(item => item.json.viewCount !== null);\n\nconst updatedInput = filteredInput.map(item => {\n    return {\n        ...item,\n        json: {\n            ...item.json,\n            likeCount: item.json.likeCount === null ? \"0\" : item.json.likeCount,\n            commentCount: item.json.commentCount === null ? \"0\" : item.json.commentCount\n        }\n    };\n});\n\nreturn updatedInput;\n"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "f66597ef-1324-45e0-b3e8-bc8a588315e4",
@@ -325,8 +312,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "1176b08f-79bb-4f8f-8c83-25a7c2cee9e7",
@@ -349,8 +335,7 @@
           ]
         }
       },
-      "typeVersion": 3.4,
-      "notes": "This set node performs automated tasks as part of the workflow."
+      "typeVersion": 3.4
     },
     {
       "id": "265b3062-ee60-4de0-8ee0-3973e653aa7d",
@@ -403,8 +388,7 @@
           ]
         }
       },
-      "typeVersion": 3.4,
-      "notes": "This set node performs automated tasks as part of the workflow."
+      "typeVersion": 3.4
     },
     {
       "id": "173ac548-89be-4e94-a0e3-e90c45489a0c",
@@ -415,11 +399,10 @@
         -180
       ],
       "parameters": {
-        "jsCode": "const now = new Date();\nconst twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);\n\nconst bestPerformingVideos = [];\n\n$input.all().forEach(channel => {\n  \n  const averageViews = parseInt(channel.json.average_views, 10);\n  \n  channel.json.channel_videos.forEach(video => {\n    const publishDate = new Date(video.publish_time);\n    const isWithinTwoWeeks = publishDate >= twoWeeksAgo && publishDate <= now;\n    const isAboveThreshold = video.view_count >= 2 * averageViews;\n\n  \n    if (isWithinTwoWeeks && isAboveThreshold) {\n      const score = (video.like_count / video.view_count) * 100;\n      bestPerformingVideos.push({\n        id: video.id,\n        videoUrl: `{{ $env.WEBHOOK_URL }}{video.id}`,\n        viewCount: video.view_count,\n        likeCount: video.like_count,\n        score: parseFloat(score.toFixed(2)),\n        commentCount: video.comment_count,\n        channelId: `{{ $env.WEBHOOK_URL }}{channel.json.channel_id}` \n      });\n    }\n  });\n});\n\nreturn bestPerformingVideos;\n"
+        "jsCode": "const now = new Date();\nconst twoWeeksAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);\n\nconst bestPerformingVideos = [];\n\n$input.all().forEach(channel => {\n  \n  const averageViews = parseInt(channel.json.average_views, 10);\n  \n  channel.json.channel_videos.forEach(video => {\n    const publishDate = new Date(video.publish_time);\n    const isWithinTwoWeeks = publishDate >= twoWeeksAgo && publishDate <= now;\n    const isAboveThreshold = video.view_count >= 2 * averageViews;\n\n  \n    if (isWithinTwoWeeks && isAboveThreshold) {\n      const score = (video.like_count / video.view_count) * 100;\n      bestPerformingVideos.push({\n        id: video.id,\n        videoUrl: `https://www.youtube.com/watch?v=${video.id}`,\n        viewCount: video.view_count,\n        likeCount: video.like_count,\n        score: parseFloat(score.toFixed(2)),\n        commentCount: video.comment_count,\n        channelId: `https://www.youtube.com/channel/${channel.json.channel_id}` \n      });\n    }\n  });\n});\n\nreturn bestPerformingVideos;\n"
       },
       "typeVersion": 2,
-      "alwaysOutputData": true,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "alwaysOutputData": true
     },
     {
       "id": "48e729ac-985c-47f5-8895-d2e52581e849",
@@ -435,8 +418,7 @@
         "height": 720,
         "content": "### Save Videos To Database"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "11c51123-27f7-4de7-9215-49d89679c2f6",
@@ -452,8 +434,7 @@
         "height": 280,
         "content": "### Fetch best performing videos from last 2 weeks"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "7ef37f94-9283-4b51-a127-98c94542429a",
@@ -474,8 +455,7 @@
           "name": "Postgres account"
         }
       },
-      "typeVersion": 2.5,
-      "notes": "This postgres node performs automated tasks as part of the workflow."
+      "typeVersion": 2.5
     },
     {
       "id": "e66af542-ea16-4c3c-9f6e-b5401bbd41da",
@@ -496,8 +476,7 @@
           "name": "Postgres account"
         }
       },
-      "typeVersion": 2.5,
-      "notes": "This postgres node performs automated tasks as part of the workflow."
+      "typeVersion": 2.5
     }
   ],
   "active": false,
@@ -518,87 +497,189 @@
     ]
   },
   "settings": {
-    "executionOrder": "v1",
-    "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner",
-    "errorWorkflow": null,
-    "timezone": "UTC",
-    "executionTimeout": 3600,
-    "maxExecutions": 1000,
-    "retryOnFail": true,
-    "retryCount": 3,
-    "retryDelay": 1000
+    "executionOrder": "v1"
   },
   "versionId": "8ee4a252-a795-4931-951f-024d1f0d801a",
   "connections": {
-    "28964bd5-dc53-4dfa-bbb1-4eb80b952063": {
+    "Postgres": {
       "main": [
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063",
+            "node": "sanitize_data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "if_empty": {
+      "main": [
+        [
+          {
+            "node": "map_data",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-c345ccb4",
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "map_data": {
+      "main": [
+        [
+          {
+            "node": "structure_data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get_videos": {
+      "main": [
+        [
+          {
+            "node": "if_is_empty",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "if_is_empty": {
+      "main": [
+        [
+          {
+            "node": "find_video_data1",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-7c52090a",
+            "node": "already_populated",
             "type": "main",
             "index": 0
           }
-        ],
+        ]
+      ]
+    },
+    "create_query": {
+      "main": [
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-e98d56a5",
+            "node": "insert_items",
             "type": "main",
             "index": 0
           }
-        ],
+        ]
+      ]
+    },
+    "insert_items": {
+      "main": [
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-aeca1117",
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
-        ],
+        ]
+      ]
+    },
+    "remove_shorts": {
+      "main": [
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-ad05b563",
+            "node": "if_empty",
             "type": "main",
             "index": 0
           }
-        ],
+        ]
+      ]
+    },
+    "structure_data": {
+      "main": [
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-44136653",
+            "node": "create_query",
             "type": "main",
             "index": 0
           }
-        ],
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-ea961aa0",
+            "node": "fetch_last_registered",
             "type": "main",
             "index": 0
           }
-        ],
+        ]
+      ]
+    },
+    "find_video_data1": {
+      "main": [
         [
           {
-            "node": "error-handler-28964bd5-dc53-4dfa-bbb1-4eb80b952063-4c866147",
+            "node": "remove_shorts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "already_populated": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "fetch_last_registered": {
+      "main": [
+        [
+          {
+            "node": "get_videos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Test workflow’": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
         ]
       ]
     }
-  },
-  "description": "Automated workflow: Youtube Searcher. This workflow integrates 11 different services: stickyNote, httpRequest, youTube, code, set. It contains 23 nodes and follows best practices for error handling and security.",
-  "notes": "Excellent quality workflow: Youtube Searcher. This workflow has been optimized for production use with comprehensive error handling, security, and documentation."
+  }
 }

@@ -96,8 +96,7 @@
           ]
         }
       },
-      "typeVersion": 3.4,
-      "notes": "This set node performs automated tasks as part of the workflow."
+      "typeVersion": 3.4
     },
     {
       "id": "35731842-9215-43df-9009-9b130d663237",
@@ -116,8 +115,7 @@
           ]
         }
       },
-      "typeVersion": 1.2,
-      "notes": "This scheduleTrigger node performs automated tasks as part of the workflow."
+      "typeVersion": 1.2
     },
     {
       "id": "4c284d44-ac46-4cdf-9dcb-727b464269a0",
@@ -128,8 +126,7 @@
         -100
       ],
       "parameters": {},
-      "typeVersion": 1,
-      "notes": "This manualTrigger node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "b63e7345-67d0-4761-8c1a-49275f34e88d",
@@ -159,8 +156,7 @@
         }
       },
       "notesInFlow": true,
-      "typeVersion": 4.5,
-      "notes": "This googleSheets node performs automated tasks as part of the workflow."
+      "typeVersion": 4.5
     },
     {
       "id": "5fed06a3-3188-4aed-8040-04e245b74e20",
@@ -173,8 +169,7 @@
       "parameters": {
         "jsCode": "let a = $(\"fetchConfig\").all();\nlet params = {};\na.forEach(p => params[p.json.Key] = p.json.Value);\n\nreturn params;\n"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "685490c8-6b45-40c2-b4db-e97a81c4be8e",
@@ -204,13 +199,12 @@
         }
       },
       "notesInFlow": true,
-      "typeVersion": 4.5,
-      "notes": "This googleSheets node performs automated tasks as part of the workflow."
+      "typeVersion": 4.5
     },
     {
       "id": "52a39db8-f9cc-44bb-9c3e-a9abf5821a04",
       "name": "AgentLLM",
-      "type": "n8n-nodes-base.noOp",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
       "position": [
         -400,
         440
@@ -225,8 +219,7 @@
           "name": "OpenRouter"
         }
       },
-      "typeVersion": 1.1,
-      "notes": "This lmChatOpenAi node performs automated tasks as part of the workflow."
+      "typeVersion": 1.1
     },
     {
       "id": "6a311ac4-032b-42da-b06e-c916209d2843",
@@ -260,8 +253,7 @@
         },
         "looseTypeValidation": true
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "845e419b-15ad-4548-86c5-44bda0433b71",
@@ -275,8 +267,7 @@
         "mode": "runOnceForEachItem",
         "jsCode": "function replacePlaceholders(text, row, config) {\n function checkProp(prop, lookup) {\n // console.log('checkProp:' + prop);\n if (!lookup.hasOwnProperty(prop)) return false;\n let value = lookup[prop];\n if (typeof(value) == 'string') {\n value = value.trim();\n if (value == '') return false;\n }\n // console.log('checkProp found:', value)\n return value;\n }\n function replaceMatch(fullMatch, prop) { \n prop = prop.trim();\n // Return the corresponding value\n return checkProp(prop, row)\n || checkProp(prop, config)\n || checkProp(prop + checkProp('Context', row), config)\n || `[could not find \"${ prop }]\"`;\n }\n\n if (typeof(text) != 'string') return '';\n\n // Regex to capture {{ ... }}\n const pattern = /\\{\\{\\s*([^}]+)\\s*\\}\\}/g\n const result = text.replace(pattern, replaceMatch);\n return result.trim();\n}\n\nconst row = $json;\nconst settings = $(\"Settings\").first().json;\nconst config = $(\"Config\").first().json;\nconst prompt_key = 'prompt_' + row.Action;\nconst prompt = replacePlaceholders(config[prompt_key], row, config);\nconst model_key = prompt_key + '_model';\nconst model = replacePlaceholders(config[model_key], row, config);\nconst outputFormat = config[prompt_key + '_outputFormat'];\nconst takeAction = row.Action != row.Status;\nconst action = row.Action\n\n// console.log('prompt', prompt);\n\n// console.log(prompt);\nreturn { takeAction, action, model_key, model, prompt_key, prompt, outputFormat, row, config, settings }"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "db294805-df67-4266-919f-94fb0f32c593",
@@ -290,8 +281,7 @@
         "mode": "runOnceForEachItem",
         "jsCode": "/**\n * Attempts to parse the \"text\" property in a JSON object\n * that may contain malformed or incorrectly escaped JSON.\n *\n * @param {Object} raw - A string to parse.\n * @returns {Object|null} The parsed JSON object if successful, or null if all attempts fail.\n */\nfunction parseTextAsJson(raw) {\n // 1) First, try a direct parse.\n try {\n return JSON.parse(raw);\n } catch (e) {\n // Continue to next strategy\n }\n\n // Common \"fix-up\" strategies:\n // Strategy A: Attempt to remove over-escaped quotes like `\\\\\"` -> `\"`\n try {\n const fixedA = raw.replace(/\\\\\"/g, '\"');\n return JSON.parse(fixedA);\n } catch (e) {\n // Continue\n }\n\n // Strategy B: Remove escaped newlines, tabs, carriage returns if they’re suspected\n try {\n const fixedB = raw\n .replace(/\\\\n/g, ' ')\n .replace(/\\\\r/g, ' ')\n .replace(/\\\\t/g, ' ');\n return JSON.parse(fixedB);\n } catch (e) {\n // Continue\n }\n\n // Strategy C: Replace single quotes with double quotes (useful if the JSON was incorrectly quoted).\n // NOTE: This is a very rough fix. If your data legitimately includes single quotes you may need\n // a more nuanced approach.\n try {\n const fixedC = raw.replace(/'/g, '\"');\n return JSON.parse(fixedC);\n } catch (e) {\n // Continue\n }\n\n // Strategy D: Combine strategies or chain them if needed:\n // For example, single-quote fix plus removing new lines, etc.\n try {\n let fixedD = raw.replace(/\\\\\"/g, '\"');\n fixedD = fixedD.replace(/\\\\n|\\\\r|\\\\t/g, ' ');\n fixedD = fixedD.replace(/'/g, '\"');\n return JSON.parse(fixedD);\n } catch (e) {\n // If all attempts fail, log or handle the error as needed\n console.error('Could not parse \"text\" property as JSON.', e);\n return { 'Fulltext': raw };\n }\n}\n\nfunction isolateCurlySubstring(str) {\n // This pattern greedily matches everything from the first '{' to the last '}'.\n const match = str.match(/\\{[\\s\\S]*\\}/);\n \n // If a match is found, return it; otherwise return the entire string.\n return match ? match[0] : str;\n}\n\nfunction fixJsonSyntax(str) {\n str = str.replace('\\\"', '\"');\n str = str\n .split(/(\"[^\"]*\"|'[^']*')/)\n .map((part, i) => i % 2 ? part : part.replace(/\\n/g, \" \"))\n .join(\"\");\n return str;\n}\n\nfunction normalizeLLMOutput(param, iteration = 3) {\n // If it's not an object or it's null or an array, just return it as is.\n // (In some workflows, you might decide to throw an error or handle differently.)\n if (!iteration || typeof param !== 'object' || param === null || Array.isArray(param)) {\n return param;\n }\n\n // Get the object's own property keys\n const keys = Object.keys(param);\n\n // If there's more than one property, we assume it's already the complex object we want.\n if (keys.length > 1) {\n // console.log('keys > 1 → return param', param);\n return param;\n }\n\n // If there are no properties, just return it (though this is likely an empty object).\n if (keys.length === 0) {\n return param;\n }\n\n // If there's exactly one property, it might be a JSON-string that we need to parse.\n const singleKey = keys[0];\n const value = param[singleKey];\n // If that single property is a string, fix it and try to parse it as JSON.\n if (typeof value === 'string') {\n try {\n return parseTextAsJson(isolateCurlySubstring(value));\n } catch (e) {\n console.log('value is string → parse failed with error:', e.toString(), '→ return param:', param, 'value:', value);\n // Parsing failed; perhaps it's just a plain string or invalid JSON, so return as is.\n return param;\n }\n }\n\n // Otherwise, repeat this process itratively.\n return normalizeLLMOutput(value, iteration-1);\n}\n\nconst preparedData = $(\"PreparedData\").itemMatching($itemIndex).json;\nconst row = preparedData.row;\nlet gen = normalizeLLMOutput($json);\nlet fulltext = gen.hasOwnProperty('Fulltext') ? gen.Fulltext : gen;\n\n// Append any fulltext field returned to the field\n// in our data row corresponding to the current action. \ngen[row.Action] = fulltext;\n\n// Concatenate any generated fields with those already exisiting\n// in our data row (using seperator if necessary),\n// so we don't loose any pre-entered data.\nconst combined = {};\nObject.keys(gen).forEach(key => {\n const a = String(row[key] ?? \"\");\n const b = String(gen[key]);\n combined[key] = (a && b) ? (a + \"\\n---\\n\" + b) : (a || b);\n});\n\n// Add the row number and set the new status to the action just performed.\ncombined.row_number = row.row_number;\ncombined.Status = row.Action;\ncombined.model = preparedData.model;\n\nreturn combined;"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "e0c993c1-678f-4236-8976-735cccb49fee",
@@ -545,8 +535,7 @@
           "name": "Google Sheets account 2"
         }
       },
-      "typeVersion": 4.5,
-      "notes": "This googleSheets node performs automated tasks as part of the workflow."
+      "typeVersion": 4.5
     },
     {
       "id": "e0b982d9-d24e-4fd0-bc03-8642cd4c988b",
@@ -580,8 +569,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "1d5c2731-61a1-434c-bdf1-294217e4ac1c",
@@ -615,8 +603,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "aae766a4-d29e-4357-a344-74ee36a382e1",
@@ -650,13 +637,12 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "5b4c4bdf-8997-4c19-8e95-8c84b725404c",
       "name": "Basic LLM Chain",
-      "type": "n8n-nodes-base.noOp",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "position": [
         -360,
         280
@@ -665,8 +651,7 @@
         "text": "={{ $json.prompt }}",
         "promptType": "define"
       },
-      "typeVersion": 1.5,
-      "notes": "This chainLlm node performs automated tasks as part of the workflow."
+      "typeVersion": 1.5
     },
     {
       "id": "8dc422a3-6b86-4f57-8c4c-df6422f72f57",
@@ -677,7 +662,7 @@
         780
       ],
       "parameters": {
-        "url": "{{ $env.BASE_URL }}",
+        "url": "=https://{{ $('Settings').item.json.urlWordpress }}/xmlrpc.php",
         "body": "={{ $json.xmlRequestBody }}",
         "method": "POST",
         "options": {},
@@ -694,8 +679,7 @@
           ]
         }
       },
-      "typeVersion": 4.2,
-      "notes": "This httpRequest node performs automated tasks as part of the workflow."
+      "typeVersion": 4.2
     },
     {
       "id": "6ad42453-d56b-4bae-aaf3-eb689df998cc",
@@ -990,8 +974,7 @@
           "name": "Google Sheets account 2"
         }
       },
-      "typeVersion": 4.5,
-      "notes": "This googleSheets node performs automated tasks as part of the workflow."
+      "typeVersion": 4.5
     },
     {
       "id": "a1af0f00-de59-48d4-93d2-9cc20e7f1c1c",
@@ -1005,8 +988,7 @@
         "mode": "runOnceForEachItem",
         "jsCode": "const username = $('Settings').item.json.wordpressUsername;\nconst password = $('Settings').item.json.wordpressApplicationPassword;\nconst blogId = 0;\nconst published = 1; // 0 = draft, 1 = published\nconst title = $json.row.Title;\nconst text = $json.row.final;\n\n// Helper function to escape XML special characters\nfunction escapeXml(unsafe) {\n return unsafe.replace(/[<>&'\"]/g, (c) => {\n switch (c) {\n case '<': return '&lt;';\n case '>': return '&gt;';\n case '&': return '&amp;';\n case '\\'': return '&apos;';\n case '\"': return '&quot;';\n default: return c;\n }\n });\n}\n\n// Your actual post text, which may contain characters needing escaping\nconst titleEscaped = escapeXml(title);\nconst textEscaped = escapeXml(text);\n\n// Build the XML payload\nconst xmlData = `<?xml version=\"1.0\"?>\n<methodCall>\n <methodName>wp.newPost</methodName>\n <params>\n <param>\n <value><string>${blogId}</string></value>\n </param>\n <param>\n <value><string>${username}</string></value>\n </param>\n <param>\n <value><string>${password}</string></value>\n </param>\n <param>\n <value>\n <struct>\n <member>\n <name>post_title</name>\n <value><string>${titleEscaped}</string></value>\n </member>\n <member>\n <name>post_content</name>\n <value><string>${textEscaped}</string></value>\n </member>\n </struct>\n </value>\n </param>\n <param>\n <value><boolean>${published}</boolean></value>\n </param>\n </params>\n</methodCall>`;\n\n\n// Add a new field called 'myNewField' to the JSON of the item\n$input.item.json.xmlRequestBody = xmlData;\n\nreturn $input.item;"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "00e6d2ab-6dc4-42ba-8a92-04a35d104908",
@@ -1020,8 +1002,7 @@
         "mode": "runOnceForEachItem",
         "jsCode": "// Get the XML response from the incoming JSON\nconst xmlResponse = $json.data;\n\n// Helper function to extract a value by matching a regex pattern\nfunction extractValue(pattern, xml) {\n const match = xml.match(pattern);\n return match ? match[1] : null;\n}\n\n// Check if the XML contains a fault\nif (xmlResponse.indexOf(\"<fault>\") !== -1) {\n // Extract the faultCode and faultString using regex\n // This regex matches the value inside <int> or <string> for faultCode\n const faultCode = extractValue(/<name>faultCode<\\/name>\\s*<value><(?:int|string)>(.*?)<\\/(?:int|string)>/s, xmlResponse);\n // This regex extracts the faultString from within <string>\n const faultString = extractValue(/<name>faultString<\\/name>\\s*<value><string>(.*?)<\\/string>/s, xmlResponse);\n return { 'errorCode': faultCode, 'error': faultString };\n} else {\n // Otherwise, assume a successful response.\n // The post ID is contained inside a <string> tag within <params>\n const postId = extractValue(/<params>[\\s\\S]*?<string>(.*?)<\\/string>/, xmlResponse);\n return { postId };\n}"
       },
-      "typeVersion": 2,
-      "notes": "This code node performs automated tasks as part of the workflow."
+      "typeVersion": 2
     },
     {
       "id": "23212e92-4ad1-4a8c-8e0a-04d8d2a4511d",
@@ -1055,8 +1036,7 @@
           ]
         }
       },
-      "typeVersion": 2.2,
-      "notes": "This if node performs automated tasks as part of the workflow."
+      "typeVersion": 2.2
     },
     {
       "id": "45c786f0-d795-4ed4-b6d2-f005b43e797f",
@@ -1126,8 +1106,7 @@
           "name": "Google Sheets account 2"
         }
       },
-      "typeVersion": 4.5,
-      "notes": "This googleSheets node performs automated tasks as part of the workflow."
+      "typeVersion": 4.5
     },
     {
       "id": "f58306f5-a5e9-4e44-9c5d-3810e18e6605",
@@ -1197,8 +1176,7 @@
           "name": "Google Sheets account 2"
         }
       },
-      "typeVersion": 4.5,
-      "notes": "This googleSheets node performs automated tasks as part of the workflow."
+      "typeVersion": 4.5
     },
     {
       "id": "c227b790-e1ee-4370-9f24-a734443d1e97",
@@ -1213,8 +1191,7 @@
         "height": 360,
         "content": "## Settings"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "904da209-68fd-4139-885f-bd3f25034aeb",
@@ -1230,8 +1207,7 @@
         "height": 380,
         "content": "## Author Blog-Post\nUsing OpenRouter to make model fully configurable for each authoring stage"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "29f35bf0-6dd3-4c3c-b688-73eb46781c87",
@@ -1246,8 +1222,7 @@
         "height": 360,
         "content": "## Post-process Data\n{{ Placehoder }} replacement"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "296c3257-836d-488c-b048-72261180e286",
@@ -1263,8 +1238,7 @@
         "height": 380,
         "content": "## Log to Sheet"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "42a06803-087f-4dc4-9dd5-1f0281942a30",
@@ -1280,8 +1254,7 @@
         "height": 380,
         "content": "## Save Result To Sheet"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "7a6393e9-ae81-4b9b-856b-7be18f783cf4",
@@ -1297,8 +1270,7 @@
         "height": 380,
         "content": "## Publish Blog-Post\nUse a generic XMLHttpRequest with subsequent response handling, since the Wordpress node did not work at all."
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "2d154bd4-c3bc-4137-90ce-7885bac77c71",
@@ -1313,8 +1285,7 @@
         "height": 380,
         "content": "## Post-process Data\nNormalize and re-merge output data structure. "
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "83834b00-a647-403f-b88a-4c38d9750eb0",
@@ -1329,8 +1300,7 @@
         "height": 380,
         "content": "## Post-process Data\nExtract post id or error message from response."
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "e7494d0b-b796-437e-b977-a5350b1a8dc5",
@@ -1346,8 +1316,7 @@
         "height": 380,
         "content": "## Log to Sheet"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "1d036f6a-c6e4-428d-b0ce-1e710eb7d90c",
@@ -1363,8 +1332,7 @@
         "height": 380,
         "content": "## Save Status To Sheet"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "105e0743-b4e8-47d7-a4bf-3939df43a43c",
@@ -1380,8 +1348,7 @@
         "height": 420,
         "content": "## Authoring\n## Stage"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "80fefb90-35b2-4f0b-b4d5-1cca8519361d",
@@ -1397,8 +1364,7 @@
         "height": 420,
         "content": "## Publishing\n## Stage"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     },
     {
       "id": "99b0a7b7-6513-47b0-af16-ee66d37dd821",
@@ -1413,171 +1379,251 @@
         "height": 360,
         "content": "## Config & Data"
       },
-      "typeVersion": 1,
-      "notes": "This stickyNote node performs automated tasks as part of the workflow."
+      "typeVersion": 1
     }
   ],
   "active": false,
   "pinData": {},
   "settings": {
-    "executionOrder": "v1",
-    "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner",
-    "errorWorkflow": null,
-    "timezone": "UTC",
-    "executionTimeout": 3600,
-    "maxExecutions": 1000,
-    "retryOnFail": true,
-    "retryCount": 3,
-    "retryDelay": 1000
+    "executionOrder": "v1"
   },
   "versionId": "7005e556-a7ae-484c-af71-57c75abd3e17",
   "connections": {
-    "8dc422a3-6b86-4f57-8c4c-df6422f72f57": {
+    "Config": {
+      "main": [
+        []
+      ]
+    },
+    "AgentLLM": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule": {
       "main": [
         [
           {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-8576b277",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-d7f3cb13",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-8e418414",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-4e1603fb",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-e33bb912",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-51f6770f",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-f0e8b93b",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "error-handler-8dc422a3-6b86-4f57-8c4c-df6422f72f57-4c26628f",
+            "node": "PreparedData",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "b63e7345-67d0-4761-8c1a-49275f34e88d": {
+    "Settings": {
       "main": [
         [
           {
-            "node": "error-handler-b63e7345-67d0-4761-8c1a-49275f34e88d-13efcac0",
+            "node": "fetchConfig",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Schedule",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "685490c8-6b45-40c2-b4db-e97a81c4be8e": {
+    "LogStatus": {
       "main": [
         [
           {
-            "node": "error-handler-685490c8-6b45-40c2-b4db-e97a81c4be8e-f927716a",
+            "node": "SaveBackToSheet",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "52a39db8-f9cc-44bb-9c3e-a9abf5821a04": {
+    "CreatePost": {
       "main": [
         [
           {
-            "node": "error-handler-52a39db8-f9cc-44bb-9c3e-a9abf5821a04-f76504ac",
+            "node": "HandleXMLRPCResponse",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "e0c993c1-678f-4236-8976-735cccb49fee": {
+    "fetchConfig": {
       "main": [
         [
           {
-            "node": "error-handler-e0c993c1-678f-4236-8976-735cccb49fee-f11e4ac1",
+            "node": "Config",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "6ad42453-d56b-4bae-aaf3-eb689df998cc": {
+    "IfTakeAction": {
       "main": [
         [
           {
-            "node": "error-handler-6ad42453-d56b-4bae-aaf3-eb689df998cc-8e3ea0b1",
+            "node": "IfActionPublish",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "45c786f0-d795-4ed4-b6d2-f005b43e797f": {
+    "LogPublished": {
       "main": [
         [
           {
-            "node": "error-handler-45c786f0-d795-4ed4-b6d2-f005b43e797f-8c1bf953",
+            "node": "PostingSuccessful",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "f58306f5-a5e9-4e44-9c5d-3810e18e6605": {
+    "PreparedData": {
       "main": [
         [
           {
-            "node": "error-handler-f58306f5-a5e9-4e44-9c5d-3810e18e6605-1fc79a21",
+            "node": "IfTakeAction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SetToPublish": {
+      "main": [
+        []
+      ]
+    },
+    "ManualTrigger": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IfPromptExists": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IfScheduledNow": {
+      "main": [
+        [
+          {
+            "node": "PrepareXmlPost",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PrepareXmlPost": {
+      "main": [
+        [
+          {
+            "node": "CreatePost",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "RecombinedDataRow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IfActionPublish": {
+      "main": [
+        [
+          {
+            "node": "IfScheduledNow",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IfPromptExists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SaveBackToSheet": {
+      "main": [
+        []
+      ]
+    },
+    "ScheduleTrigger": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PostingSuccessful": {
+      "main": [
+        [
+          {
+            "node": "SetToPublish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RecombinedDataRow": {
+      "main": [
+        [
+          {
+            "node": "LogStatus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HandleXMLRPCResponse": {
+      "main": [
+        [
+          {
+            "node": "LogPublished",
             "type": "main",
             "index": 0
           }
         ]
       ]
     }
-  },
-  "description": "Automated workflow: Blog Automation TEMPLATE. This workflow integrates 11 different services: stickyNote, httpRequest, code, scheduleTrigger, chainLlm. It contains 44 nodes and follows best practices for error handling and security.",
-  "notes": "Excellent quality workflow: Blog Automation TEMPLATE. This workflow has been optimized for production use with comprehensive error handling, security, and documentation."
+  }
 }
