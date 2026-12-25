@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copied from https://github.com/lahtiharvey7/n8n-workflow-check (0.1.0, MIT).
+# Copied from https://github.com/lahtiharvey7/n8n-workflow-check (0.1.1, MIT).
 """Find broken or unsafe n8n workflow exports before they are shared or merged.
 
     python scripts/check_workflow_structure.py workflows/                     check every workflow in a folder
@@ -20,7 +20,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 RULES = {
     "unreadable": ("error", "the file is not valid JSON, so n8n cannot import it"),
@@ -29,6 +29,8 @@ RULES = {
     "missing-source": ("error", "connections are listed for a node that is not in the workflow"),
     "missing-reference": ("error", "an expression reads a node that is not in the workflow"),
     "duplicate-name": ("error", "two nodes share a name, and n8n wires connections by name"),
+    "duplicate-id": ("error", "two nodes share an ID"),
+    "malformed": ("error", "a node or connection lacks something n8n requires, such as a name, type or position"),
     "secret": ("error", "text that looks like a live credential"),
     "type-lost": ("error", "with --since: a working node was turned into a No-Op"),
     "connections-lost": ("error", "with --since: every connection between the remaining nodes is gone"),
@@ -39,18 +41,20 @@ RULES = {
 }
 
 NOOP = "n8n-nodes-base.noOp"
+MAX_INDEX = 1000  # n8n's own limit on inputs and outputs
 SECRETS = re.compile(
-    r"sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|\bAKIA[0-9A-Z]{16}\b"
     r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}"
 )
 RESOURCE = re.compile(r"\b1[A-Za-z0-9_-]{43}\b|\bapp(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{14}\b")
 # $('Name'), $node["Name"], $items("Name")
-REFERENCE = re.compile(r"""\$(node\s*\[|items\s*\(|\()\s*(['"`])((?:\\.|(?!\2).)+)\2\s*[\]),]""", re.S)
-OWN_DOLLAR = re.compile(r"(?:\b(?:const|let|var)\s+|[(,]\s*)\$\s*(?:=(?!=)|[,)])")
+REFERENCE = re.compile(r"""\$(node\s*(?:\?\.\s*)?\[|items\s*\(|\s*\()\s*(['"`])((?:\\.|(?!\2).)+)\2\s*[\]),]""", re.S)
+OWN_DOLLAR = re.compile(r"\b(?:const|let|var)\s+\$\s*=|(?<![\w$.])\$\s*=>|\([^()]{0,80}(?<![\w$])\$\s*(?:,[^()]{0,80})?\)\s*(?:=>|\{)")
 CODE_FIELDS = {"jsCode", "functionCode"}
-# These fields resolve {{ }} even when the value is not marked as an expression.
+# These nodes resolve {{ }} in these fields even when the value is not marked as an expression.
 ALWAYS_RESOLVED = {"query", "sqlQuery", "html"}
+RESOLVING_NODES = re.compile(r"(?i)sql|postgres|snowflake|bigquery|cratedb|questdb|timescale|\.(?:html|merge|form)$")
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv"}
 
 
@@ -94,13 +98,13 @@ def name_of(node: dict) -> str:
 
 
 def links_of(workflow: dict):
-    """Yield (source, target) names for every connection."""
+    """Yield (source, target, kind) for every connection."""
     for source, outputs in as_dict(workflow.get("connections")).items():
-        for branches in as_dict(outputs).values():
+        for kind, branches in as_dict(outputs).items():
             for branch in branches if isinstance(branches, list) else []:
                 for link in branch if isinstance(branch, list) else []:
                     if isinstance(link, dict):
-                        yield source, str(link.get("node"))
+                        yield source, str(link.get("node")), str(kind)
 
 
 def strings(value, field=""):
@@ -150,10 +154,10 @@ def live_references(code: str) -> set[str]:
             if literal:
                 i, previous = literal.end(), "/"
                 continue
-        if char == "$":
+        if char == "$" and not (i and (code[i - 1] in "$_" or code[i - 1].isalnum())):
             match = REFERENCE.match(code, i)
             if match:
-                if not (own_dollar and match.group(1) == "("):
+                if not (own_dollar and match.group(1).strip() == "("):
                     names.add(re.sub(r"\\(.)", r"\1", match.group(3)))
                 i, previous = match.end(), ")"
                 continue
@@ -190,14 +194,15 @@ def templates(text: str):
         end += 2
 
 
-def references(params) -> set[str]:
+def references(params, kind: str = "") -> set[str]:
     names: set[str] = set()
+    resolving = ALWAYS_RESOLVED if RESOLVING_NODES.search(kind) else ()
     for field, text in strings(params):
         if "$" not in text:
             continue
         if field in CODE_FIELDS:
             names |= live_references(text)
-        elif text.startswith("=") or field in ALWAYS_RESOLVED:
+        elif text.startswith("=") or field in resolving:
             for expression in templates(text):
                 names |= live_references(expression)
     return names
@@ -210,8 +215,53 @@ def finding(rule, node, message, level=None) -> dict:
 
 
 def looks_live(match: str) -> bool:
-    """Skip obvious stand-ins such as sk-xxxxxxxxxxxxxxxxxxxxxxxx."""
-    return len(set(match)) >= 10 and not re.search(r"(?i)your|example|x{6}|placeholder", match)
+    """Skip stand-ins such as sk-xxxxxxxxxxxxxxxxxxxxxxxx and plain words such as sk-reminder-for-customers."""
+    return (len(set(match)) >= 10 and len(re.findall(r"\d", match)) >= 2
+            and not re.search(r"(?i)your|example|x{6}|placeholder|1234567", match))
+
+
+def is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def malformed(workflow: dict):
+    """Yield (node, message) for anything the structure check in n8n 2 rejects."""
+    optional = {"parameters": dict, "id": str, "disabled": bool}
+    for node in workflow["nodes"]:
+        if not isinstance(node, dict):
+            yield None, "an entry in the node list is not a node"
+            continue
+        name, position = node.get("name"), node.get("position")
+        label = name if isinstance(name, str) and name else None
+        for field in ("name", "type"):
+            if not isinstance(node.get(field), str) or not node[field]:
+                yield label, f"has no {field}"
+        if not (isinstance(position, list) and len(position) == 2 and all(map(is_number, position))):
+            yield label, "has no valid position"
+        for field, kind in optional.items():
+            if field in node and not isinstance(node[field], kind):
+                yield label, f"has an invalid '{field}'"
+        if "typeVersion" in node and not is_number(node["typeVersion"]):
+            yield label, "has an invalid 'typeVersion'"
+
+    connections = workflow.get("connections")
+    if not isinstance(connections, dict):
+        yield None, "the connections are not in the form n8n uses"
+    for source, outputs in as_dict(connections).items():
+        if not valid_outputs(outputs):
+            yield source, "has a connection that is not in the form n8n uses"
+
+
+def valid_outputs(outputs) -> bool:
+    return isinstance(outputs, dict) and all(
+        isinstance(branches, list) and all(
+            branch is None or isinstance(branch, list) and all(
+                isinstance(link, dict)
+                and all(isinstance(link.get(field), str) and link[field] for field in ("node", "type"))
+                and is_number(link.get("index")) and 0 <= link["index"] <= MAX_INDEX and link["index"] % 1 == 0
+                for link in branch)
+            for branch in branches)
+        for branches in outputs.values())
 
 
 def check(workflow: dict) -> list[dict]:
@@ -220,10 +270,30 @@ def check(workflow: dict) -> list[dict]:
     nodes = nodes_of(workflow)
     connections = as_dict(workflow.get("connections"))
     counts = Counter(name_of(n) for n in nodes)
+    links = list(links_of(workflow))
+    wired = {name for source, target, _ in links for name in (source, target)}
     ai_sources = {s for s, out in connections.items() if any(str(k).startswith("ai_") for k in as_dict(out))}
 
     for name, count in counts.items():
         if count > 1:
+            found.append(finding("duplicate-name", name, f"{count} nodes share this name"))
+    first_with = {}
+    for node in nodes:
+        if isinstance(node.get("id"), str) and node["id"]:
+            first = first_with.setdefault(node["id"], node)
+            if first is not node:
+                found.append(finding("duplicate-id", name_of(node), f"has the same ID as '{name_of(first)}'"))
+    for name, message in malformed(workflow):
+        found.append(finding("malformed", name, message))
+
+    links = list(links_of(workflow))
+    wired = {name for source, target, _ in links for name in (source, target)}
+    ai_sources = {s for s, out in connections.items() if any(str(k).startswith("ai_") for k in as_dict(out))}
+
+    notes = {name_of(n) for n in nodes if str(n.get("type")).endswith("stickyNote")}
+    notes -= {name_of(n) for n in nodes if not str(n.get("type")).endswith("stickyNote")}
+    for name, count in counts.items():
+        if count > 1 and name not in notes:
             found.append(finding("duplicate-name", name, f"{count} nodes share this name"))
 
     for node in nodes:
@@ -236,9 +306,10 @@ def check(workflow: dict) -> list[dict]:
 
         if not kind.endswith("stickyNote"):
             code = " ".join(t for f, t in strings(params) if f in CODE_FIELDS)
-            # A disabled node or a try block can survive a missing node.
-            tolerant = bool(node.get("disabled")) or bool(re.search(r"\btry\s*\{", code))
-            for ref in sorted(references(params) - set(counts)):
+            # n8n never runs a disabled or unconnected node, and a try block can survive a missing one.
+            idle = bool(node.get("disabled")) or (len(nodes) > 1 and name not in wired)
+            tolerant = idle or bool(re.search(r"\btry\s*\{", code))
+            for ref in sorted(references(params, kind) - set(counts)):
                 found.append(finding("missing-reference", name, f"reads '{ref}', which is not in the workflow",
                                      "warning" if tolerant else None))
 
@@ -251,10 +322,13 @@ def check(workflow: dict) -> list[dict]:
             if as_dict(credential).get("id"):
                 found.append(finding("credential-id", name, f"carries the exporter's {service} credential ID"))
 
+    fed = {(target, kind) for source, target, kind in links if source in counts}
     for source in connections:
         if source not in counts:
-            found.append(finding("missing-source", source, "has connections but is not in the workflow"))
-    for source, target in links_of(workflow):
+            cut_off = sorted({t for s, t, kind in links if s == source and t in counts and (t, kind) not in fed})
+            effect = f", so '{cut_off[0]}' no longer gets its input" if cut_off else ""
+            found.append(finding("missing-source", source, f"has connections but is not in the workflow{effect}"))
+    for source, target, _ in links:
         if target not in counts:
             found.append(finding("missing-target", source, f"connects to '{target}', which is not in the workflow"))
 
@@ -281,9 +355,9 @@ def compare(before: dict, after: dict) -> list[dict]:
         elif old.get("parameters") and not new.get("parameters") and old_type == new_type:
             found.append(finding("settings-lost", name_of(new), "had settings before this change and now has none"))
 
-    surviving = {(renamed[s], renamed[t]) for s, t in links_of(before) if s in renamed and t in renamed}
+    surviving = {(renamed[s], renamed[t]) for s, t, _ in links_of(before) if s in renamed and t in renamed}
     names = set(by_name)
-    kept = {(s, t) for s, t in links_of(after) if s in names and t in names}
+    kept = {(s, t) for s, t, _ in links_of(after) if s in names and t in names}
     if len(surviving) >= 2 and not kept:
         found.append(finding("connections-lost", None, f"all {len(surviving)} connections between the remaining nodes are gone"))
     return found
